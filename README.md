@@ -1,4 +1,4 @@
-# 🏮 LANTERNFALL — 15 floors · 42 cards · 18 relics · 3 acts
+# 🏮 LANTERNFALL — 15 floors · 78 cards · 32 relics · 28 foes · 4 keepers
 
 [![make.fun · best-roguelike-deckbuilder-game-20261212-1600](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600?utm_source=github&utm_medium=readme&utm_campaign=best-roguelike-deckbuilder-game-20261212-1600)
 [![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/btwyn/paper-lantern-deck-20261212/rank.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-roguelike-deckbuilder-game-20261212-1600)
@@ -14,9 +14,11 @@ paper and fire, and climb all fifteen floors to relight the Night itself.
 ## How to play
 
 - **Choose a keeper** — Mei the Kindler (balanced fire & block), Bo the
-  Inkhand (draw & poison combos), or Zhu the Bellkeeper (thorns & strength) —
-  each with a different 10-card starter deck, relic and potion. Three
-  difficulties: Story, Normal, Nightmare.
+  Inkhand (draw & poison), Zhu the Bellkeeper (thorns & strength), or Lin
+  the Dancer (combo tempo & gold) — each with a different 10-card starter
+  deck, relic and potion. Three difficulties (Story, Normal, Nightmare)
+  plus six optional **Lantern Oaths**: run modifiers that trade safety for
+  gold, rarer drafts and score.
 - **Climb the branching map** — 3 acts × 5 floors. Battles, elites, shops,
   rest sites, events and treasure caches, with a boss guarding each act:
   the Lantern King, the Festival Queen, and the Night Itself.
@@ -34,14 +36,19 @@ Hover anything for a tooltip. Potions in the top strip are clicked to drink.
 
 ## What's inside
 
-- **42 cards** across attack / skill / power and common / uncommon / rare,
-  costs 0–3, every one with an upgraded `+` version
-- **18 relics** with real, stacking effects (extra draw, shop discounts,
-  a phoenix-feather revive, a 4th reward card…)
-- **19 enemies** including 3 elites and 3 multi-phase bosses with summon,
-  charge, heal, buff and debuff intents
-- **8 story events** with choices and consequences, **6 potions**, shops with
-  card removal, rest sites with heal-or-forge, treasure caches
+- **78 cards** across attack / skill / power and common / uncommon / rare,
+  costs 0–3, every one with an upgraded `+` version — including combo,
+  poison-burst, burn-burst and ward-counter archetypes
+- **32 relics** with real, stacking effects (extra draw, shop discounts,
+  a phoenix-feather revive, a 4th reward card, retained Block, a wider
+  potion belt, guaranteed rare drafts…)
+- **28 enemies** including 6 elites and 3 bosses with summon, charge,
+  heal, buff and debuff intents
+- **14 story events** with choices and consequences, **12 potions**, shops
+  with card removal, rest sites with heal-or-forge, treasure caches
+- A live **damage forecast** in combat (incoming vs Block vs HP loss), a
+  **build tag + energy curve** panel on every reward screen, a full
+  **compendium** of every card / relic / foe, and **12 achievements**
 - Seeded runs (seed shown in the HUD), persistent keeper records, itemised
   score tally with S/A/B/C grade on both victory and death screens
 - Bright paper-and-lantern art drawn entirely with CSS/SVG/emoji — no
