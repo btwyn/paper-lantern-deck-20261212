@@ -1,8 +1,10 @@
 'use strict';
 /* LANTERNFALL — a complete roguelike deckbuilder.
    3 acts x 5 floors, branching map, turn-based card combat with enemy
-   intents, 42 cards, 18 relics, potions, shop / rest / events / treasure,
-   elites and bosses, seeded runs, keyboard + mouse, WebAudio synth sound.
+   intents and a live damage forecast, 78 cards, 32 relics, 12 potions,
+   28 enemies, 14 events, 4 keepers, 6 lantern oaths, 12 achievements,
+   a card/relic/foe compendium, shop / rest / events / treasure, elites
+   and bosses, seeded runs, keyboard + mouse, WebAudio synth sound.
    No build step, no network, no external assets. */
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
@@ -50,8 +52,28 @@ const sfx = {
 
 /* ---------------- records (localStorage) ---------------- */
 function loadRecords() {
-  try { return JSON.parse(localStorage.getItem('lanternfall-records')) || { runs: 0, wins: 0, bestFloor: 0, bestScore: 0 }; }
-  catch (e) { return { runs: 0, wins: 0, bestFloor: 0, bestScore: 0 }; }
+  try {
+    const r = JSON.parse(localStorage.getItem('lanternfall-records')) || {};
+    return { runs: 0, wins: 0, bestFloor: 0, bestScore: 0, achievements: [], ...r };
+  } catch (e) { return { runs: 0, wins: 0, bestFloor: 0, bestScore: 0, achievements: [] }; }
+}
+function unlock(id) {
+  if (!S.records.achievements) S.records.achievements = [];
+  if (S.records.achievements.includes(id)) return;
+  S.records.achievements.push(id);
+  saveRecords();
+  const a = ACHIEVEMENTS.find(x => x.id === id);
+  if (a && S.screen !== 'title') toast(`${a.art} Achievement: ${a.name} — ${a.text}`);
+}
+function checkAchievements() {
+  if (S.screen === 'title') return;
+  if (floorNum() >= 10) unlock('floor-10');
+  if (floorNum() >= 15) unlock('floor-15');
+  if (S.stats.elites >= 3) unlock('elite-hunter');
+  if (S.relics.length >= 8) unlock('collector');
+  if (S.deck.length >= 25) unlock('big-deck');
+  if (S.gold >= 300) unlock('rich');
+  if (S.combat && S.combat.playedThisTurn >= 5) unlock('combo-5');
 }
 function saveRecords() { try { localStorage.setItem('lanternfall-records', JSON.stringify(S.records)); } catch (e) {} }
 
@@ -61,7 +83,7 @@ const inst = (id, up) => ({ uid: uid++, id, up: !!up });
 let S = null;
 function freshState() {
   return {
-    screen: 'title', keeperId: 'mei', difficulty: 'normal',
+    screen: 'title', keeperId: 'mei', difficulty: 'normal', oaths: [], libraryTab: 'cards',
     seed: Math.floor(Math.random() * 900000) + 100000,
     hp: 72, maxhp: 72, gold: 60, deck: [], relics: [], potions: [null, null, null],
     act: 0, floor: 0, map: null, combat: null, reward: null, shop: null,
@@ -74,12 +96,13 @@ function freshState() {
 S = freshState();
 const keeper = () => KEEPERS.find(k => k.id === S.keeperId);
 const hasRelic = id => S.relics.includes(id);
+const hasOath = id => (S.oaths || []).includes(id);
 const floorNum = () => S.act * 5 + S.floor + 1;
 
 function newRun(keeperId, difficulty, seed) {
-  const keepRecords = S.records, keepMuted = S.muted;
+  const keepRecords = S.records, keepMuted = S.muted, keepOaths = S.oaths || [];
   S = freshState();
-  S.records = keepRecords; S.muted = keepMuted;
+  S.records = keepRecords; S.muted = keepMuted; S.oaths = keepOaths;
   S.keeperId = keeperId || S.keeperId;
   S.difficulty = difficulty || 'normal';
   S.seed = seed || S.seed;
@@ -91,8 +114,11 @@ function newRun(keeperId, difficulty, seed) {
   S.deck = k.deck.map(id => inst(id));
   S.relics = [k.relic];
   S.potions = [k.potion, null, null];
+  if (hasOath('glass')) { S.maxhp = Math.max(30, S.maxhp - 10); S.hp = S.maxhp; }
+  if (hasOath('plenty')) { const id = randomRelicId(); if (id) gainRelic(id); }
   S.startedAt = Date.now();
   S.records.runs++; saveRecords();
+  unlock('first-climb');
   genActMap(0);
   S.screen = 'map';
   log0 = [];
@@ -161,8 +187,8 @@ function advanceAfterNode() {
   const cur = S.map.current;
   if (cur && cur.row === 4) {
     if (S.act >= 2) { endRun(true); return; }
-    S.hp = clamp(S.hp + Math.round(S.maxhp * 0.25), 1, S.maxhp);
-    toast('Act cleared! The lanterns relight — you recover 25% HP.');
+    S.hp = clamp(S.hp + Math.round(S.maxhp * 0.35), 1, S.maxhp);
+    toast('Act cleared! The lanterns relight — you recover 35% HP.');
     genActMap(S.act + 1);
   }
   S.screen = 'map';
@@ -198,6 +224,13 @@ function gainRelic(id) {
   if (!id || S.relics.includes(id)) return;
   S.relics.push(id);
   if (id === 'red-string') { S.maxhp += 12; S.hp += 12; }
+  if (id === 'merchant-ledger') gainGold(40);
+  if (id === 'wide-belt') { S.potions.push(null); gainPotion(pick(POTIONS).id); }
+  if (id === 'ancestor-tablet') {
+    S.maxhp += 8; S.hp += 8;
+    const pool = S.deck.filter(c => !c.up);
+    if (pool.length) pick(pool).up = true;
+  }
 }
 function gainGold(n) {
   if (n > 0) S.stats.goldEarned += n;
@@ -266,7 +299,7 @@ function startCombat(kind) {
   const act = ACTS[S.act];
   let enemies = [];
   if (kind === 'boss') enemies = [spawnEnemy(act.boss)];
-  else if (kind === 'elite') enemies = [spawnEnemy(act.elite)];
+  else if (kind === 'elite') enemies = [spawnEnemy(pick(act.elites))];
   else {
     const count = S.floor === 0 ? 1 : S.act === 2 ? (rnd() < 0.3 ? 3 : 2) : (rnd() < 0.55 ? 1 : 2);
     const scale = 1 + S.act * 0.1;
@@ -276,11 +309,17 @@ function startCombat(kind) {
     kind, enemies, draw: shuffle(S.deck.map(c => ({ ...c }))), hand: [], discard: [], exhaust: [],
     energy: 3, maxEnergy: 3, turn: 0, block: 0, str: 0, weak: 0, vuln: 0, poison: 0,
     thorns: 0, regen: 0, ritual: 0, powers: [], playedThisTurn: 0, over: false, log: [],
+    firstAttack: true, retainBlock: 0, nextEnergy: 0, hpAtStart: S.hp,
   };
   S.combat = C; S.screen = 'combat'; S.selected = -1;
   if (hasRelic('iron-bell')) C.block += 8;
   if (hasRelic('ember-heart')) C.str += 1;
   if (hasRelic('thorn-crown')) C.thorns += 3;
+  if (hasRelic('iron-sandals')) { C.block += 5; C.thorns += 2; }
+  if (hasRelic('ember-fox')) enemies.forEach(e => { e.burn += 2; });
+  if (hasRelic('venom-vial')) enemies.forEach(e => { e.poison += 3; });
+  if (hasOath('embers')) enemies.forEach(e => { e.str += 1; });
+  if (hasOath('plenty')) enemies.forEach(e => { e.maxhp = Math.round(e.maxhp * 1.1); e.hp = e.maxhp; });
   enemies.forEach(rollIntent);
   const names = enemies.map(e => e.name).join(', ');
   clog(kind === 'boss' ? `👑 <b>${names}</b> bars the way up!` : kind === 'elite' ? `👹 Elite: <b>${names}</b>!` : `⚔️ ${names} appear${enemies.length > 1 ? '' : 's'}!`);
@@ -302,16 +341,23 @@ function drawCards(n) {
 function startPlayerTurn(first) {
   const C = S.combat;
   C.turn++;
-  C.block = 0;
-  C.energy = C.maxEnergy;
+  const retainCap = Math.max(C.retainBlock || 0, hasRelic('moon-mirror') ? 10 : 0);
+  C.block = first ? C.block : Math.min(C.block, retainCap);
+  C.retainBlock = 0;
+  C.energy = C.maxEnergy + (C.nextEnergy || 0);
+  C.nextEnergy = 0;
   C.playedThisTurn = 0;
   if (C.poison > 0) { damagePlayer(C.poison, true); clog(`🧪 Poison bites you for ${C.poison}.`); C.poison--; if (checkDeath()) return; }
   if (C.regen > 0) { const h = heal(C.regen); if (h) clog(`💚 Regen restores ${h} HP.`); C.regen--; }
   C.powers.forEach(p => {
     if (p.special === 'armorform') C.block += p.block;
     if (p.special === 'skypalace') { C.block += p.block; C.str += p.str; }
+    if (p.special === 'thornform') C.thorns += p.thorns;
+    if (p.special === 'marketform') gainGold(p.gold);
   });
-  let draw = 5 + C.powers.filter(p => p.special === 'windrider').length;
+  let draw = 5 + C.powers.filter(p => p.special === 'windrider').length
+    + C.powers.filter(p => p.special === 'marketform').length
+    + (hasRelic('paper-crown') ? 1 : 0);
   if (first && hasRelic('paper-crane')) draw += 1;
   if (first && hasRelic('bamboo-flute')) C.energy += 1;
   drawCards(draw);
@@ -329,6 +375,10 @@ function damageEnemy(e, raw, opts) {
   opts = opts || {};
   if (e.dead) return 0;
   let dmg = opts.pierce ? raw : attackDamage(raw, opts.fromPlayer ? S.combat.str : 0, opts.fromPlayer ? S.combat.weak : 0, e.vuln);
+  if (opts.fromPlayer && S.combat.firstAttack && hasRelic('glass-lantern')) {
+    dmg += 8; S.combat.firstAttack = false;
+    clog('🔍 Glass Lantern: first attack +8 damage.');
+  } else if (opts.fromPlayer) S.combat.firstAttack = false;
   const blocked = Math.min(e.block, dmg);
   e.block -= blocked; dmg -= blocked;
   e.hp -= dmg;
@@ -339,6 +389,7 @@ function damageEnemy(e, raw, opts) {
   if (e.hp <= 0 && !e.dead) {
     e.dead = true; e.hp = 0; S.stats.kills++;
     clog(`💥 <b>${e.name}</b> bursts into paper scraps!`);
+    if (hasRelic('storm-drum')) { S.combat.energy += 1; clog('🪘 Storm Drum: +1 Energy.'); }
     sfx.hit();
   }
   return dmg;
@@ -373,7 +424,7 @@ function checkDeath() {
 function needsTarget(card) {
   const fx = cardFx(card);
   if (fx.all || fx.special === 'random') return false;
-  return !!(fx.dmg || fx.weak || fx.vuln || fx.poison || fx.burn);
+  return !!(fx.dmg || fx.weak || fx.vuln || fx.poison || fx.burn || fx.special === 'blockstrike');
 }
 async function playCard(handIdx, targetUid) {
   const C = S.combat;
@@ -394,6 +445,11 @@ async function playCard(handIdx, targetUid) {
   sfx.play();
   clog(`🏮 You play <b>${base.name}${card.up ? '+' : ''}</b>.`);
   if (hasRelic('wind-chime') && C.playedThisTurn % 3 === 0) { C.block += 4; clog('🎐 Wind Chime grants 4 Block.'); }
+  if (hasRelic('festival-mask') && C.playedThisTurn === 5 && cost > 0) { C.energy += cost; clog('🎭 Festival Mask refunds the 5th card.'); }
+  if (fx.comboBlock) C.block += fx.comboBlock * (C.playedThisTurn - 1);
+  if (fx.special === 'retainblock') C.retainBlock = 999;
+  if (fx.special === 'nextenergy') C.nextEnergy += fx.energy;
+  if (fx.special === 'abacus') { const g = fx.gold * alive.length; gainGold(g); clog(`🧮 Golden Abacus counts ${g} gold.`); sfx.coin(); }
   if (fx.self) damagePlayer(fx.self, true);
   if (fx.block) C.block += fx.block;
   if (fx.str && base.type !== 'power') C.str += fx.str;
@@ -401,13 +457,20 @@ async function playCard(handIdx, targetUid) {
   if (fx.regen && base.type !== 'power') C.regen += fx.regen;
   if (fx.ritual) C.ritual += fx.ritual;
   if (fx.heal) { const h = heal(fx.heal); if (h) floater('hero', '+' + h, '#3d7a35'); }
-  if (fx.gold) { gainGold(fx.gold); sfx.coin(); }
-  if (fx.energy) C.energy += fx.energy;
+  if (fx.gold && fx.special !== 'abacus' && base.type !== 'power') { gainGold(fx.gold); sfx.coin(); }
+  if (fx.energy && fx.special !== 'nextenergy') {
+    if (fx.special === 'drumbeat') { if (C.playedThisTurn >= 3) C.energy += fx.energy; }
+    else C.energy += fx.energy;
+  }
   // offensive part
   const targets = fx.all ? alive : target ? [target] : [];
   if (fx.special === 'blockboom') {
     alive.forEach(e => damageEnemy(e, C.block, { pierce: true }));
     clog(`🪞 Mirror Shield flashes for ${C.block} damage to all!`);
+  }
+  if (fx.special === 'blockstrike' && target) {
+    damageEnemy(target, C.block, { pierce: true });
+    clog(`🪞 Ward Counter strikes for ${C.block}.`);
   }
   if (fx.dmg && fx.special !== 'blockboom') {
     const hits = fx.hits || 1;
@@ -415,12 +478,18 @@ async function playCard(handIdx, targetUid) {
       if (fx.special === 'random') {
         const pool = C.enemies.filter(e => !e.dead);
         if (!pool.length) break;
-        damageEnemy(pick(pool), fx.dmg, { fromPlayer: true });
+        const e = pick(pool);
+        damageEnemy(e, fx.dmg + (fx.combo ? fx.combo * (C.playedThisTurn - 1) : 0), { fromPlayer: true });
       } else {
         for (const e of targets) {
           let d = fx.dmg;
+          if (fx.combo) d += fx.combo * (C.playedThisTurn - 1);
+          if (fx.perPoison) d += fx.perPoison * e.poison;
+          if (fx.perBurn) d += fx.perBurn * e.burn;
+          if (fx.ifBlock && C.block > 0) d += fx.ifBlock;
+          if (fx.special === 'army') d = fx.dmg * Math.floor(C.block / 10);
           if (fx.special === 'execute' && e.hp < e.maxhp / 2) d *= 2;
-          damageEnemy(e, d, { fromPlayer: true });
+          if (d > 0) damageEnemy(e, d, { fromPlayer: true });
         }
       }
       if (hits > 1) { render(); await sleep(160); }
@@ -473,6 +542,12 @@ async function usePotion(slot) {
   if (id === 'heal') heal(n(12));
   if (id === 'strength') C.str += n(2);
   if (id === 'draw') drawCards(n(3));
+  if (id === 'venom') alive.forEach(e => { e.poison += n(6); });
+  if (id === 'weak') alive.forEach(e => { e.weak += n(2); });
+  if (id === 'vuln') alive.forEach(e => { e.vuln += n(2); });
+  if (id === 'thorns') C.thorns += n(5);
+  if (id === 'regen') C.regen += n(5);
+  if (id === 'combo') { C.energy += 1; drawCards(2); }
   sfx.play();
   render();
   if (C.enemies.every(e => e.dead)) await winCombat();
@@ -485,6 +560,14 @@ async function endTurn() {
   C.powers.filter(p => p.special === 'flameaura').forEach(p => {
     C.enemies.filter(e => !e.dead).forEach(e => { e.burn += p.burn; });
     clog('♾️ Eternal Flame licks every enemy.');
+  });
+  C.powers.filter(p => p.special === 'poisonaura').forEach(p => {
+    C.enemies.filter(e => !e.dead).forEach(e => { e.poison += p.poison; });
+    clog('🕯️ Venom Incense curls around every enemy.');
+  });
+  C.powers.filter(p => p.special === 'festivalaura').forEach(p => {
+    C.enemies.filter(e => !e.dead).forEach(e => { e.burn += p.burn; e.poison += p.poison; });
+    clog('🎪 The Eternal Festival burns and stings.');
   });
   if (C.ritual > 0) { C.str += C.ritual; clog(`❤️ Ritual: +${C.ritual} Strength.`); }
   C.discard.push(...C.hand); C.hand = [];
@@ -548,7 +631,7 @@ async function endTurn() {
     await sleep(300);
   }
   S.busy = false;
-  if (C.turn >= 10) { C.enemies.filter(e => !e.dead).forEach(e => e.str += 1); clog('🌑 The dark presses in — enemies gain Strength!'); }
+  if (C.turn >= (hasOath('haste') ? 7 : 10)) { C.enemies.filter(e => !e.dead).forEach(e => e.str += 1); clog('🌑 The dark presses in — enemies gain Strength!'); }
   if (C.enemies.every(e => e.dead)) { await winCombat(); return; }
   startPlayerTurn(false);
 }
@@ -559,20 +642,27 @@ async function winCombat() {
   sfx.win();
   if (C.kind === 'elite') S.stats.elites++;
   if (C.kind === 'boss') S.stats.bosses++;
+  heal(2); // the lantern mends a little after every victory
   if (hasRelic('tea-cup')) { const h = heal(4); if (h) toast(`🍵 Cracked Tea Cup heals ${h} HP.`); }
+  if ((C.kind === 'elite' || C.kind === 'boss') && hasRelic('healing-bell')) heal(8);
+  if (S.hp >= C.hpAtStart && C.hpAtStart >= S.maxhp) unlock('untouched');
   let gold = C.kind === 'boss' ? ri(70, 95) : C.kind === 'elite' ? ri(45, 65) : ri(16, 30) + S.act * 6;
   if (hasRelic('goldfish')) gold = Math.round(gold * 1.25);
+  if (hasOath('greed')) gold = Math.round(gold * 1.5);
+  if (C.kind === 'elite' && hasOath('glass')) gold += 30;
   if ((C.kind === 'elite' || C.kind === 'boss') && hasRelic('dragon-pearl')) gold += 60;
+  if ((C.kind === 'elite' || C.kind === 'boss') && hasRelic('golden-kite')) gold += 15;
   const nCards = hasRelic('lucky-cat') ? 4 : 3;
   const choices = [];
+  if (hasRelic('keeper-seal')) choices.push(pick(CARDS.filter(c => c.rarity === 'rare')).id);
   while (choices.length < nCards) {
-    const id = randomCardId(C.kind !== 'battle');
+    const id = randomCardId(C.kind !== 'battle' || hasOath('embers'));
     if (!choices.includes(id)) choices.push(id);
   }
   S.reward = {
     gold, choices, picked: false,
     relic: (C.kind === 'elite' || C.kind === 'boss') ? randomRelicId() : null,
-    potion: rnd() < (C.kind === 'battle' ? 0.35 : 0.7) ? pick(POTIONS).id : null,
+    potion: !hasOath('silence') && rnd() < (C.kind === 'battle' ? 0.35 : 0.7) ? pick(POTIONS).id : null,
     kind: C.kind,
   };
   gainGold(gold);
@@ -584,7 +674,13 @@ async function winCombat() {
 }
 
 /* ---------------- shop / rest / event / treasure ---------------- */
-function priceMul() { return hasRelic('jade-comb') ? 0.8 : 1; }
+function priceMul() {
+  let m = 1;
+  if (hasRelic('jade-comb')) m *= 0.8;
+  if (hasRelic('merchant-ledger')) m *= 0.85;
+  if (hasOath('greed')) m *= 1.2;
+  return m;
+}
 function openShop() {
   const cards = [];
   while (cards.length < 3) { const id = randomCardId(true); if (!cards.includes(id)) cards.push(id); }
@@ -659,7 +755,13 @@ function scoreTally(won) {
     ['HP remaining', Math.max(0, S.hp), Math.max(0, S.hp) * 8],
   ];
   if (won) rows.push(['The Night, relit ✦', 1, 1000]);
-  const total = rows.reduce((a, r) => a + r[2], 0);
+  let total = rows.reduce((a, r) => a + r[2], 0);
+  const oathMul = 1 + (hasOath('glass') ? 0.25 : 0) + (hasOath('silence') ? 0.2 : 0) + (hasOath('haste') ? 0.15 : 0);
+  if (oathMul > 1) {
+    const bonus = Math.round(total * (oathMul - 1));
+    rows.push(['Lantern oaths sworn', S.oaths.length, bonus]);
+    total += bonus;
+  }
   const grade = total >= 3200 ? 'S' : total >= 2400 ? 'A' : total >= 1500 ? 'B' : 'C';
   return { rows, total, grade };
 }
@@ -668,12 +770,48 @@ function endRun(won) {
   S.won = won;
   const t = scoreTally(won);
   S.finalScore = t;
-  if (won) S.records.wins++;
+  if (won) {
+    S.records.wins++;
+    unlock('relit');
+    if (S.deck.length <= 12) unlock('lean-deck');
+    if (S.oaths.length) unlock('oathbound');
+  }
   S.records.bestScore = Math.max(S.records.bestScore, t.total);
   S.records.bestFloor = Math.max(S.records.bestFloor, floorNum());
   saveRecords();
   if (won) sfx.win(); else sfx.lose();
   render();
+}
+
+/* ---------------- build reading (synergy / forecast) ---------------- */
+function buildTag() {
+  const score = { Burn: 0, Poison: 0, Block: 0, Combo: 0, Thorns: 0, Gold: 0, Draw: 0 };
+  S.deck.forEach(c => {
+    const fx = cardFx(c);
+    if (fx.burn) score.Burn += fx.burn;
+    if (fx.poison) score.Poison += fx.poison;
+    if (fx.block) score.Block += fx.block / 4;
+    if (fx.combo || fx.comboBlock) score.Combo += 3;
+    if (fx.thorns) score.Thorns += fx.thorns * 2;
+    if (fx.gold) score.Gold += fx.gold / 6;
+    if (fx.draw) score.Draw += fx.draw;
+  });
+  const ranked = Object.entries(score).sort((a, b) => b[1] - a[1]);
+  return { name: ranked[0][1] > 0 ? ranked[0][0] : 'Balanced', ranked };
+}
+function deckCurve() {
+  const curve = [0, 0, 0, 0];
+  S.deck.forEach(c => { curve[Math.min(3, cardCost(c))]++; });
+  return curve;
+}
+function incomingForecast() {
+  const C = S.combat;
+  if (!C) return { raw: 0, through: 0 };
+  let raw = 0;
+  C.enemies.filter(e => !e.dead && e.intent && e.intent.k === 'attack').forEach(e => {
+    raw += attackDamage(e.intent.dmg, e.str, e.weak, C.vuln) * (e.intent.hits || 1);
+  });
+  return { raw, through: Math.max(0, raw - C.block) };
 }
 
 /* ---------------- rendering ---------------- */
@@ -688,9 +826,10 @@ function hudHtml() {
     <span class="stat"><small>GOLD</small> 🪙 ${S.gold}</span>
     <span class="stat"><small>FLOOR</small> ${floorNum()}/15 · ${ACTS[S.act].sky} Act ${['I','II','III'][S.act]}</span>
     <button class="ghost" data-act="deck" title="View your deck">🃏 Deck ${S.deck.length}</button>` : `
-    <span class="stat">15 floors</span><span class="stat">42 cards</span><span class="stat">18 relics</span><span class="stat">3 acts</span>`}
+    <span class="stat">15 floors</span><span class="stat">78 cards</span><span class="stat">32 relics</span><span class="stat">28 foes</span><span class="stat">4 keepers</span>`}
     <span class="spacer"></span>
-    <span class="seed">seed ${S.seed}</span>
+    <span class="seed">seed ${S.seed}${S.oaths && S.oaths.length ? ' · ' + S.oaths.length + ' oath' + (S.oaths.length > 1 ? 's' : '') : ''}</span>
+    <button class="ghost" data-act="library" title="Card, relic and foe compendium">📚 Compendium</button>
     <button class="ghost" data-act="mute" title="Toggle sound">${S.muted ? '🔇' : '🔊'}</button>
     <button class="ghost" data-act="help" title="How to play">? Help</button>
     ${inRun ? `<button data-act="abandon">↩ New run</button>` : ''}
@@ -720,8 +859,18 @@ function lanternSky(n) {
       <ellipse cx="${x}" cy="${y + r}" rx="${r * 0.42}" ry="${r * 1.22}" fill="rgba(255,255,255,.38)"/>
       <line x1="${x}" y1="${y + r * 2.2}" x2="${x}" y2="${y + r * 2.2 + 12}" stroke="#c93a34" stroke-width="2.5"/></g>`;
   }
-  s += `<path d="M0 600 L0 505 Q 220 440 450 500 T 900 492 T 1200 515 L1200 600 Z" fill="rgba(31,138,140,.16)"/>`;
-  s += `<path d="M0 600 L0 545 Q 300 495 620 540 T 1200 552 L1200 600 Z" fill="rgba(233,161,59,.18)"/>`;
+  s += `<circle cx="1065" cy="82" r="44" fill="#fff3c4" opacity=".85"/><circle cx="1048" cy="72" r="38" fill="#fdeec0" opacity=".55"/>`;
+  // festival rooftops along the bottom: tiled roofs, lit windows, chimneys
+  const roofs = [[-20, 470, 230], [180, 500, 200], [355, 462, 240], [570, 498, 210], [755, 468, 235], [965, 502, 255]];
+  roofs.forEach(([x, y, w], i) => {
+    s += `<g opacity=".5"><rect x="${x + 18}" y="${y + 34}" width="${w - 36}" height="${600 - y}" fill="${i % 2 ? '#e8cf9e' : '#dfc28a'}"/>`;
+    s += `<path d="M${x} ${y + 42} L${x + w / 2} ${y} L${x + w} ${y + 42} L${x + w - 26} ${y + 42} L${x + w / 2} ${y + 14} L${x + 26} ${y + 42} Z" fill="${i % 2 ? '#b96a4a' : '#a85a44'}"/>`;
+    for (let wx = 0; wx < 3; wx++) for (let wy = 0; wy < 2; wy++) {
+      s += `<rect x="${x + 42 + wx * (w / 3.4)}" y="${y + 58 + wy * 34}" width="17" height="22" rx="3" fill="#ffdf8a" opacity="${(wx + wy + i) % 3 ? .9 : .35}"/>`;
+    }
+    s += `</g>`;
+  });
+  s += `<path d="M0 600 L0 545 Q 300 495 620 540 T 1200 552 L1200 600 Z" fill="rgba(233,161,59,.14)"/>`;
   return `<svg class="sky" width="100%" height="100%" preserveAspectRatio="xMidYMin slice" viewBox="0 0 1200 600">${s}</svg>`;
 }
 function titleHtml() {
@@ -740,11 +889,16 @@ function titleHtml() {
     <div class="title-main">${lanternSky(16)}
       <div class="kicker">A roguelike deckbuilder in three acts</div>
       <h1>LANTERN<span class="fall">FALL</span></h1>
-      <div class="title-sub">15 floors · 42 cards · 18 relics · 3 lantern-keepers</div>
+      <div class="title-sub">15 floors · 78 cards · 32 relics · 28 foes · 14 events · 4 lantern-keepers</div>
       <p class="title-story">The festival lanterns are going out, one floor at a time, and something old is
       eating the light above the rooftops. Pick a keeper, build a deck of paper and fire,
       and climb all fifteen floors to relight the Night itself.</p>
       <div class="keepers">${keepers}</div>
+      <div class="oathrow">
+        <span class="oath-lbl">📿 Lantern oaths <small>optional modifiers — harder climb, richer score</small></span>
+        <div class="oaths">${OATHS.map(o => `<button class="oath ${S.oaths.includes(o.id) ? 'sel' : ''}" data-act="oath" data-id="${o.id}"
+          data-tip="<b>${o.art} ${esc(o.name)}</b><br>${esc(o.text)}">${o.art} ${esc(o.name)}</button>`).join('')}</div>
+      </div>
       <div class="title-actions">
         <button class="btn" data-act="start">🏮 Light the lantern — begin the climb</button>
         <div class="diff">Difficulty
@@ -769,6 +923,17 @@ function titleHtml() {
         <div class="rec"><b>${r.wins}</b><small>VICTORIES</small></div>
         <div class="rec"><b>${r.bestFloor}/15</b><small>BEST FLOOR</small></div>
         <div class="rec"><b>${r.bestScore}</b><small>BEST SCORE</small></div>
+      </div>
+      <div class="ach-row">${ACHIEVEMENTS.map(a => {
+        const got = (r.achievements || []).includes(a.id);
+        return `<span class="ach ${got ? 'got' : ''}" data-tip="<b>${a.art} ${esc(a.name)}</b><br>${esc(a.text)}${got ? '<br><i>Unlocked</i>' : ''}">${a.art}</span>`;
+      }).join('')}<small>${(r.achievements || []).length}/12 achievements</small></div>
+      </div>
+      <div class="panel side-card"><h3>✦ Inside the climb</h3><div class="sysgrid">
+        <span><b>78</b> cards · combo / burn / poison / ward builds</span>
+        <span><b>32</b> relics · <b>12</b> potions · <b>28</b> foes, 6 elites, 3 bosses</span>
+        <span><b>14</b> story events · shops, rest, treasure, card removal</span>
+        <span>Live <b>damage forecast</b> · build tag · compendium · seeded runs</span>
       </div></div>
     </div>
   </div></div>`;
@@ -810,9 +975,14 @@ function mapHtml() {
         <h3>Your climb so far</h3>
         <div class="legend">
           <span>❤️ ${Math.max(0, S.hp)}/${S.maxhp} HP · 🪙 ${S.gold} gold</span>
-          <span>🃏 ${S.deck.length} cards · ${S.relics.length} relics</span>
+          <span>🃏 ${S.deck.length} cards · ${S.relics.length} relics · ${buildTag().name} build</span>
           <span>⚔️ ${S.stats.kills} defeated · 👹 ${S.stats.elites} elites</span>
         </div>
+        <h3>Reachable now</h3>
+        <div class="legend">${open.map(n => `<span><i>${NODE_META[n.type].art}</i>${NODE_META[n.type].label} · floor ${S.act * 5 + n.row + 1}${n.type === 'elite' ? ' · relic reward' : n.type === 'boss' ? ' · ' + esc(ENEMIES[act.boss].name) : ''}</span>`).join('') || '<span>—</span>'}</div>
+        <div class="boss-preview"><span class="big">${ENEMIES[act.boss].art}</span>
+          <div><b>${esc(ENEMIES[act.boss].name)}</b><small>Act boss · ${ENEMIES[act.boss].hp[0]} HP · floor ${S.act * 5 + 5}</small>
+          <p>${esc(act.blurb)}</p></div></div>
       </div>
     </div></div>`;
 }
@@ -867,13 +1037,20 @@ function combatHtml() {
     </div>`).join('');
   const hand = C.hand.map((card, i) => cardHtml(card, { inHand: true, idx: i, handSize: C.hand.length, selected: S.selected === i, act: 'card' })).join('');
   const logLines = C.log.slice(-3).map((l, i, a) => `<div class="${i < a.length - 1 ? 'old' : ''}">${l}</div>`).join('');
+  const fc = incomingForecast();
   const hint = targetMode
     ? `🎯 Choose a target for <b>&nbsp;${esc(CARD_BY_ID[C.hand[S.selected].id].name)}</b>&nbsp;— click an enemy (Esc to cancel)`
     : C.over ? '🏆 Victory!' : 'Click a card to play it · ⚡ energy refills each turn';
+  const powersRow = C.powers.length
+    ? `<div class="powers-row"><span>POWERS</span>${C.powers.map(p => `<span class="power-chip" data-tip="<b>${esc(CARD_BY_ID[p.id].name)}</b><br>${esc(CARD_BY_ID[p.id].text.replace(/\{(\w+)\}/g, (_, k) => p[k] ?? ''))}">${CARD_BY_ID[p.id].art} ${esc(CARD_BY_ID[p.id].name)}</span>`).join('')}</div>`
+    : '';
   return `<div class="screen combat">
     <div class="arena">${lanternSky(12)}
       <div class="turnbanner">⚔️ TURN ${C.turn} · ${C.kind === 'boss' ? 'BOSS FIGHT' : C.kind === 'elite' ? 'ELITE FIGHT' : 'BATTLE'}</div>
       <div class="objective">${act.sky} ${esc(act.name)} · Floor ${floorNum()}/15 · defeat ${C.enemies.filter(e => !e.dead).length} foe${C.enemies.filter(e => !e.dead).length === 1 ? '' : 's'}</div>
+      <div class="forecast ${fc.through > 0 ? 'danger' : 'safe'}" data-tip="<b>Damage forecast</b><br>Telegraphed attacks total ${fc.raw}. Your Block is ${C.block}, so ${fc.through} would reach your HP if you ended the turn now.">
+        🔭 Incoming <b>${fc.raw}</b> · Block <b>${C.block}</b> · HP loss <b>${fc.through}</b>${fc.through === 0 && fc.raw > 0 ? ' ✓ covered' : ''}</div>
+      ${powersRow}
       <div class="fighters">
         <div class="hero-zone"><div class="fighter" data-fid="hero">
           <span class="sprite">${keeper().art}</span><div class="shadow-blob"></div>
@@ -910,10 +1087,21 @@ function rewardHtml() {
     <div class="reward-row">${R.choices.map((id, i) => cardHtml(inst(id), { act: 'reward-card', idx: i })).join('')}</div>
     <button class="btn plain" data-act="reward-skip">Skip — take no card</button>`
     : `<button class="btn" data-act="reward-done">Continue the climb ▶</button>`;
-  return `<div class="screen"><div class="center-wrap">
+  const tag = buildTag(), curve = deckCurve();
+  const maxCurve = Math.max(1, ...curve);
+  const synergy = `<div class="synergy panel">
+    <div class="syn-main"><span class="syn-art">${{ Burn: '🔥', Poison: '🧪', Block: '🛡️', Combo: '🎭', Thorns: '🌵', Gold: '🪙', Draw: '🌬️', Balanced: '🏮' }[tag.name]}</span>
+      <div><b>${tag.name} build</b><small>${S.deck.length} cards · ${S.deck.filter(c => c.up).length} upgraded · ${S.relics.length} relics · ❤️ ${Math.max(0, S.hp)}/${S.maxhp} · 🪙 ${S.gold}</small>
+      <div class="syn-bars">${tag.ranked.slice(0, 4).map(([k, v]) => `<span>${k}<i><em style="width:${clamp(v / Math.max(1, tag.ranked[0][1]) * 100, 4, 100)}%"></em></i></span>`).join('')}</div></div></div>
+    <div class="curve"><small>ENERGY CURVE</small><div class="curve-bars">${curve.map((n, i) => `<span><i style="height:${8 + n / maxCurve * 34}px"></i><b>${n}</b><small>${i === 3 ? '3+' : i}⚡</small></span>`).join('')}</div></div>
+    <div class="next-up"><small>NEXT</small><b>${floorNum() >= 15 ? '🌅 The Night, relit' : floorNum() % 5 === 0 ? '✦ Act cleared — heal 35%' : '🗺️ Floor ' + (floorNum() + 1) + ' of 15'}</b>
+      <p>${floorNum() % 5 === 4 ? 'Boss next: ' + esc(ENEMIES[ACTS[S.act].boss].name) + ' (' + ENEMIES[ACTS[S.act].boss].hp[0] + ' HP). Draft for the boss, not the hallway.' : 'Keep the deck lean: skipping a weak card is a real pick.'}</p></div>
+  </div>`;
+  return `<div class="screen"><div class="center-wrap reward-wrap">
     <div><div class="kicker" style="text-align:center">Floor ${floorNum()} cleared</div><h2>${title}</h2></div>
     <div class="reward-loot">${loot}</div>
     ${choices}
+    ${synergy}
   </div></div>`;
 }
 function shopHtml() {
@@ -1025,6 +1213,27 @@ function endHtml() {
 }
 function overlayHtml() {
   if (!S.overlay) return '';
+  if (S.overlay === 'library') {
+    const tab = S.libraryTab || 'cards';
+    const tabs = [['cards', `🃏 Cards (${CARDS.length})`], ['relics', `🎒 Relics (${RELICS.length})`], ['foes', `👹 Foes (${Object.keys(ENEMIES).length})`]]
+      .map(([id, label]) => `<button class="lib-tab ${tab === id ? 'sel' : ''}" data-act="library-tab" data-id="${id}">${label}</button>`).join('');
+    let body = '';
+    if (tab === 'cards') {
+      body = ['rare', 'uncommon', 'common'].map(r => `<h3 class="lib-h">${r.toUpperCase()} · ${CARDS.filter(c => c.rarity === r).length}</h3>
+        <div class="deck-grid">${CARDS.filter(c => c.rarity === r).map(c => cardHtml(inst(c.id))).join('')}</div>`).join('');
+    } else if (tab === 'relics') {
+      body = `<div class="lib-grid">${RELICS.map(r => `<div class="lib-item"><span>${r.art}</span><div><b>${esc(r.name)}</b><p>${esc(r.text)}</p></div></div>`).join('')}</div>`;
+    } else {
+      body = `<div class="lib-grid">${Object.values(ENEMIES).map(e => `<div class="lib-item"><span>${e.art}</span><div>
+        <b>${esc(e.name)}${e.boss ? ' 👑' : e.elite ? ' 👹' : ''}</b>
+        <p>${e.hp[0]}${e.hp[1] !== e.hp[0] ? '–' + e.hp[1] : ''} HP · pattern: ${e.pattern.map(p => p.k).join(' → ')}</p></div></div>`).join('')}</div>`;
+    }
+    return `<div class="overlay" data-act="close-overlay"><div class="sheet" data-stop="1" style="max-width:1080px">
+      <div class="close-row"><h2>📚 Lanternfall Compendium</h2><button class="btn plain" data-act="close-overlay">✕ Close (Esc)</button></div>
+      <p style="font-weight:700;color:#6d5a33">Every card, relic and foe in the climb — 78 cards, 32 relics, 12 potions, 28 foes, 14 events, 4 keepers, 6 oaths.</p>
+      <div class="lib-tabs">${tabs}</div>${body}
+    </div></div>`;
+  }
   if (S.overlay === 'help') {
     const kw = Object.entries(KEYWORDS).map(([k, v]) => `<p style="margin:5px 0"><b>${k}.</b> ${esc(v)}</p>`).join('');
     return `<div class="overlay" data-act="close-overlay"><div class="sheet" data-stop="1">
@@ -1053,6 +1262,7 @@ function overlayHtml() {
   return '';
 }
 function render() {
+  checkAchievements();
   const screens = { title: titleHtml, map: mapHtml, combat: combatHtml, reward: rewardHtml, shop: shopHtml, rest: restHtml, event: eventHtml, end: endHtml };
   $('#app').innerHTML = hudHtml() + relicRowHtml() + (screens[S.screen] || titleHtml)() + overlayHtml();
   window.__shotReady = true;
@@ -1070,11 +1280,18 @@ document.addEventListener('click', async ev => {
   switch (act) {
     case 'keeper': S.keeperId = el.dataset.id; sfx.select(); render(); break;
     case 'diff': S.difficulty = el.dataset.id; sfx.select(); render(); break;
+    case 'oath': {
+      const id = el.dataset.id;
+      S.oaths = S.oaths.includes(id) ? S.oaths.filter(o => o !== id) : [...S.oaths, id];
+      sfx.select(); render(); break;
+    }
+    case 'library': S.overlay = 'library'; render(); break;
+    case 'library-tab': S.libraryTab = el.dataset.id; sfx.select(); render(); break;
     case 'start': newRun(S.keeperId, S.difficulty, S.seed); sfx.win(); break;
     case 'again': newRun(S.keeperId, S.difficulty, Math.floor(Math.random() * 900000) + 100000); break;
     case 'to-title': case 'abandon': {
-      const rec = S.records, muted = S.muted;
-      S = freshState(); S.records = rec; S.muted = muted; render(); break;
+      const rec = S.records, muted = S.muted, oaths = S.oaths;
+      S = freshState(); S.records = rec; S.muted = muted; S.oaths = oaths; render(); break;
     }
     case 'mute': S.muted = !S.muted; render(); break;
     case 'help': S.overlay = 'help'; render(); break;
@@ -1179,17 +1396,21 @@ document.addEventListener('mouseout', ev => {
 function stageShot(kind) {
   S.instant = true;
   if (kind === 'cover') {
-    S.records = { runs: 12, wins: 3, bestFloor: 15, bestScore: 3410 };
+    S.records = { runs: 12, wins: 3, bestFloor: 15, bestScore: 3410,
+      achievements: ['first-climb', 'floor-10', 'floor-15', 'relit', 'elite-hunter', 'collector', 'combo-5'] };
     S.keeperId = 'mei'; S.difficulty = 'normal'; S.seed = 20261213;
+    S.oaths = ['glass', 'embers'];
     S.screen = 'title'; render(); return;
   }
   newRun('mei', 'normal', 20261213);
+  S.records.achievements = ACHIEVEMENTS.map(a => a.id);
   // a believable mid-run build: act II, upgraded cards, relics, potions
   S.act = 1; S.hp = 54; S.maxhp = 84; S.gold = 186;
   S.deck = ['strike','strike','guard','guard','ember-toss','dragon-dance','iron-fan','festival-drum',
-    'twin-sparks','ink-splash','deep-breath','eternal-flame','lion-bite','smoke-bomb','paper-cut','rocket-barrage']
+    'twin-sparks','ink-splash','deep-breath','eternal-flame','lion-bite','smoke-bomb','combo-flourish','rocket-barrage',
+    'ash-palm','ward-counter']
     .map((id, i) => inst(id, i % 3 === 0));
-  S.relics = ['ember-heart', 'paper-crane', 'iron-bell', 'goldfish', 'wind-chime', 'jade-comb'];
+  S.relics = ['ember-heart', 'paper-crane', 'iron-bell', 'goldfish', 'wind-chime', 'jade-comb', 'glass-lantern', 'moon-mirror'];
   S.potions = ['fire', 'block', 'energy'];
   S.stats = { kills: 23, cardsPlayed: 96, dmgDealt: 812, dmgTaken: 210, goldEarned: 640, elites: 2, bosses: 1 };
   genActMap(1);
@@ -1206,7 +1427,7 @@ function stageShot(kind) {
   if (kind === 'map') { S.screen = 'map'; render(); return; }
   if (kind === 'reward') {
     S.floor = 2;
-    S.reward = { gold: 58, choices: ['phoenix-rise', 'eternal-flame', 'mirror-shield'], picked: false, relic: 'wind-chime', potion: 'strength', kind: 'elite' };
+    S.reward = { gold: 58, choices: ['lantern-supernova', 'thousand-cuts', 'eternal-festival'], picked: false, relic: 'keeper-seal', potion: 'venom', kind: 'elite' };
     S.screen = 'reward'; render(); return;
   }
   // combat: three foes with intents + statuses, fanned hand, log lines
@@ -1217,7 +1438,8 @@ function stageShot(kind) {
   C.enemies[1].maxhp = 45; C.enemies[1].hp = 33; C.enemies[1].poison = 4; C.enemies[1].burn = 2; C.enemies[1].intent = { k: 'poison', n: 3 };
   C.enemies[2].maxhp = 54; C.enemies[2].hp = 48; C.enemies[2].block = 12; C.enemies[2].str = 2; C.enemies[2].intent = { k: 'buff', str: 2 };
   C.turn = 3; C.energy = 3; C.block = 9; C.str = 2; C.thorns = 2;
-  C.hand = [inst('dragon-dance', true), inst('iron-fan'), inst('ember-toss'), inst('deep-breath'), inst('lion-bite', true)];
+  C.powers = [{ id: 'eternal-flame', special: 'flameaura', burn: 1 }];
+  C.hand = [inst('combo-flourish', true), inst('iron-fan'), inst('ash-palm'), inst('deep-breath'), inst('lion-bite', true)];
   C.draw = S.deck.slice(0, 8); C.discard = S.deck.slice(8, 12); C.exhaust = [inst('oil-wick')];
   C.log = ['⚔️ Lion Dancer, Nine-Tail Fox and Drum Spirit appear!',
            '🏮 You play <b>Eternal Flame</b>.',
@@ -1230,7 +1452,8 @@ function stageShot(kind) {
 window.__game = {
   get state() { return S; },
   newRun, enterNode, reachableNodes, playCard, endTurn, usePotion,
-  counts: () => ({ cards: CARDS.length, relics: RELICS.length, potions: POTIONS.length, enemies: Object.keys(ENEMIES).length, events: EVENTS.length, keepers: KEEPERS.length }),
+  counts: () => ({ cards: CARDS.length, relics: RELICS.length, potions: POTIONS.length, enemies: Object.keys(ENEMIES).length, events: EVENTS.length, keepers: KEEPERS.length, oaths: OATHS.length, achievements: ACHIEVEMENTS.length }),
+  buildTag, incomingForecast,
 };
 window.LF = window.__game;
 
